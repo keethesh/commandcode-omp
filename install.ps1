@@ -51,7 +51,22 @@ Write-Host "==> Ensuring tools (git, bun, omp)"
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
   if (Get-Command winget -ErrorAction SilentlyContinue) {
     Write-Host "    installing git via winget"
-    & winget install --id Git.Git -e --source winget --accept-package-agreements --accept-source-agreements --silent | Out-Null
+    try {
+      & winget install --id Git.Git -e --source winget --accept-package-agreements --accept-source-agreements --silent | Out-Null
+      Refresh-Path
+    } catch {}
+  }
+  if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    Write-Host "    installing Git for Windows from GitHub release"
+    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/git-for-windows/git/releases/latest" -Headers @{ "User-Agent" = "commandcode-omp-installer" } -UseBasicParsing
+    $asset = $rel.assets | Where-Object { $_.name -match '^Git-64-bit-[0-9.]+\.exe$' } | Select-Object -First 1
+    if (-not $asset) { throw "git is required (https://git-scm.com/download/win)" }
+    $gitInstaller = Join-Path $env:TEMP $asset.name
+    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $gitInstaller -UseBasicParsing
+    $gitProc = Start-Process -FilePath $gitInstaller -ArgumentList @("/VERYSILENT", "/NORESTART", "/NOCANCEL", "/SP-", "/CLOSEAPPLICATIONS") -Wait -PassThru
+    if ($gitProc.ExitCode -ne 0) { throw "Git installer failed ($($gitProc.ExitCode))" }
+    $gitCmd = "C:\Program Files\Git\cmd"
+    if (Test-Path -LiteralPath (Join-Path $gitCmd "git.exe")) { $env:Path = "$gitCmd;$env:Path" }
     Refresh-Path
   }
   if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
