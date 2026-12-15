@@ -7,17 +7,28 @@ One omp plugin bundling both Command Code extensions:
 
 ## One-command install (all 3: proxy + both extensions)
 
+### macOS / Linux
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/keethesh/commandcode-omp/main/install.sh | bash
 ```
 
-This will:
+### Windows (PowerShell)
 
-1. clone `keethesh/commandcode-proxy` to `~/commandcode-proxy` and install/start the launchd service on macOS;
-2. link this repo as an omp plugin (`omp plugin link`) or install it from GitHub (`omp plugin install github:keethesh/commandcode-omp`);
-3. migrate old loose extension files/config entries so nothing loads twice.
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/keethesh/commandcode-omp/main/install.ps1 | iex"
+```
 
-From a local clone, run `./install.sh` instead (links the local checkout).
+Both scripts:
+
+1. install `bun` and `omp` if missing (Windows script does this; macOS/Linux expects them on PATH);
+2. clone `keethesh/commandcode-proxy` to `~/commandcode-proxy` (Windows: `%USERPROFILE%\commandcode-proxy`) and start the proxy on port 3050;
+3. install this repo as an omp plugin;
+4. migrate old loose extension files/config entries so nothing loads twice.
+
+On macOS the proxy is a launchd service. On Windows it starts hidden at logon via a Startup folder shortcut (`start-proxy-hidden.vbs`).
+
+From a local clone, run `./install.sh` (macOS/Linux) or `.\install.ps1` (Windows) to link the local checkout.
 
 ## Install only the omp plugin
 
@@ -37,5 +48,5 @@ omp usage                  # verify limits
 
 ## Requirements
 
-- `omp`, `bun`, `git`, `curl`
+- `omp`, `bun`, `git` (`curl` on macOS/Linux)
 - Proxy port defaults to 3050 (`~/commandcode-proxy/config.json`).
