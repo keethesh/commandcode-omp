@@ -1,5 +1,5 @@
 # Windows installer for all three Command Code pieces for omp:
-#   1. local commandcode-proxy (git clone + on-logon background start)
+#   1. local commandcode-proxy (git clone + Windows service via WinSW)
 #   2. command-code provider/login extension
 #   3. commandcode-usage extension
 # Both extensions ship as one omp plugin (this repo).
@@ -7,10 +7,24 @@
 # Run:
 #   powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/keethesh/commandcode-omp/main/install.ps1 | iex"
 $ErrorActionPreference = "Stop"
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  Write-Host "Administrator rights are required to install the Windows service. Requesting elevation..."
+  $cmd = if ($PSCommandPath) { "& '$PSCommandPath'" } else { "irm https://raw.githubusercontent.com/keethesh/commandcode-omp/main/install.ps1 | iex" }
+  try {
+    Start-Process powershell.exe -Verb RunAs -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-Command", $cmd)
+  } catch {
+    throw "Run this from an elevated PowerShell (Run as Administrator)."
+  }
+  exit
+}
 
 $ProxyRepo = if ($env:COMMANDCODE_PROXY_REPO) { $env:COMMANDCODE_PROXY_REPO } else { "https://github.com/keethesh/commandcode-proxy.git" }
 $PluginRepo = if ($env:COMMANDCODE_OMP_REPO) { $env:COMMANDCODE_OMP_REPO } else { "github:keethesh/commandcode-omp" }
 $ProxyDir = if ($env:COMMANDCODE_PROXY_DIR) { $env:COMMANDCODE_PROXY_DIR } else { Join-Path $HOME "commandcode-proxy" }
+$AgentDir = if ($env:PI_CODING_AGENT_DIR) { $env:PI_CODING_AGENT_DIR } else { Join-Path $HOME ".omp\agent" }
 
 function Refresh-Path {
   $machine = [Environment]::GetEnvironmentVariable("Path", "Machine")
@@ -82,61 +96,72 @@ try {
 $Port = [int](($portOut | Select-Object -Last 1).Trim())
 if ($Port -le 0) { $Port = 3050 }
 $ProxyScript = Join-Path $ProxyDir "proxy.mjs"
-$Launcher = Join-Path $ProxyDir "start-proxy.cmd"
-$HiddenLauncher = Join-Path $ProxyDir "start-proxy-hidden.vbs"
+$ServiceExe = Join-Path $ProxyDir "commandcode-proxy-service.exe"
+$ServiceXml = Join-Path $ProxyDir "commandcode-proxy-service.xml"
+$AgentDb = Join-Path $AgentDir "agent.db"
 
-$launcherContent = @"
-@echo off
-cd /d "%~dp0"
-"$BunExe" "$ProxyScript" >> "$ProxyDir\proxy.log" 2>> "$ProxyDir\proxy.err.log"
-"@
-Set-Content -LiteralPath $Launcher -Value $launcherContent -Encoding ASCII
+# Remove the old logon launcher/shortcut if present.
+$startupLnk = Join-Path ([Environment]::GetFolderPath("Startup")) "CommandCodeProxy.lnk"
+Remove-Item -LiteralPath $startupLnk -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path $ProxyDir "start-proxy.cmd") -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path $ProxyDir "start-proxy-hidden.vbs") -Force -ErrorAction SilentlyContinue
 
-$vbsContent = @"
-Set shell = CreateObject("WScript.Shell")
-shell.CurrentDirectory = "$ProxyDir"
-cmd = Chr(34) & "$Launcher" & Chr(34)
-shell.Run cmd, 0, False
-"@
-Set-Content -LiteralPath $HiddenLauncher -Value $vbsContent -Encoding ASCII
-
-# Stop an existing proxy listener so this run starts the current code.
+# Stop an existing proxy listener.
 try {
   $listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction Stop | Select-Object -First 1
   if ($listener) { Stop-Process -Id $listener.OwningProcess -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500 }
 } catch {}
 
-# Start hidden now (WScript fallback to cmd).
-Start-Process -FilePath "wscript.exe" -ArgumentList "`"$HiddenLauncher`"" -WindowStyle Hidden -ErrorAction SilentlyContinue
+if (-not (Test-Path -LiteralPath $ServiceExe)) {
+  Write-Host "    downloading WinSW service wrapper"
+  Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/winsw/winsw/releases/download/v2.15.0/WinSW-x64.exe" -OutFile $ServiceExe
+}
+
+function XmlEsc([string]$s) { return [System.Security.SecurityElement]::Escape($s) }
+$xDir = XmlEsc $ProxyDir
+$xBun = XmlEsc $BunExe
+$xScript = XmlEsc $ProxyScript
+$xDb = XmlEsc $AgentDb
+$serviceXmlContent = @"
+<service>
+  <id>CommandCodeProxy</id>
+  <name>Command Code Proxy</name>
+  <description>Local Command Code proxy for omp</description>
+  <executable>$xBun</executable>
+  <arguments>"$xScript"</arguments>
+  <workingdirectory>$xDir</workingdirectory>
+  <env name="CC_KEY_POOL_DB" value="$xDb"/>
+  <logpath>$xDir</logpath>
+  <log mode="append"/>
+  <onfailure action="restart" delay="5 sec"/>
+  <startmode>Automatic</startmode>
+  <autostart>true</autostart>
+</service>
+"@
+Set-Content -LiteralPath $ServiceXml -Value $serviceXmlContent -Encoding UTF8
+
+# Reinstall the service so the XML config is reloaded.
+if (Get-Service -Name "CommandCodeProxy" -ErrorAction SilentlyContinue) {
+  & $ServiceExe stop 2>$null | Out-Null
+  Start-Sleep -Milliseconds 1500
+  & $ServiceExe uninstall 2>$null | Out-Null
+  Start-Sleep -Milliseconds 500
+}
+Run-Checked $ServiceExe @("install")
+Run-Checked $ServiceExe @("start")
+& sc.exe config CommandCodeProxy start= auto | Out-Null
+& sc.exe failure CommandCodeProxy reset= 86400 actions= restart/5000/restart/5000/restart/5000 | Out-Null
 
 $healthy = $false
-for ($i = 0; $i -lt 12; $i++) {
-  if ($i -eq 4) {
-    Start-Process -FilePath $Launcher -WorkingDirectory $ProxyDir -WindowStyle Hidden -ErrorAction SilentlyContinue
-  }
+for ($i = 0; $i -lt 40; $i++) {
   try {
     $r = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 1
     if ($r.StatusCode -eq 200) { $healthy = $true; break }
   } catch {}
   Start-Sleep -Milliseconds 500
 }
-if (-not $healthy) { throw "proxy did not become healthy on port $Port" }
-Write-Host "    proxy healthy on 127.0.0.1:$Port"
-
-# Start at logon via Startup folder shortcut (no admin required).
-try {
-  $startup = [Environment]::GetFolderPath("Startup")
-  $ws = New-Object -ComObject WScript.Shell
-  $lnk = $ws.CreateShortcut((Join-Path $startup "CommandCodeProxy.lnk"))
-  $lnk.TargetPath = "wscript.exe"
-  $lnk.Arguments = "`"$HiddenLauncher`""
-  $lnk.WorkingDirectory = $ProxyDir
-  $lnk.WindowStyle = 7
-  $lnk.Description = "Command Code local proxy"
-  $lnk.Save()
-} catch {
-  Write-Host "    warning: could not create Startup shortcut: $($_.Exception.Message)"
-}
+if (-not $healthy) { throw "proxy service did not become healthy on port $Port" }
+Write-Host "    CommandCodeProxy service running and healthy on 127.0.0.1:$Port"
 
 Write-Host "==> 2/3 omp plugin (provider + usage extensions)"
 $localScriptDir = ""
@@ -149,8 +174,45 @@ if ($localScriptDir) {
   Run-Checked $OmpExe @("plugin", "install", $PluginRepo)
 }
 
+# Ensure models.yml declares command-code discovery; the runtime extension supplies
+# login/baseUrl, but this YAML block is what makes the provider's models discoverable.
+$ModelsYml = Join-Path $AgentDir "models.yml"
+$modelsBlock = @(
+  "providers:",
+  "  command-code:",
+  "    baseUrl: http://127.0.0.1:$Port/v1",
+  "    api: openai-completions",
+  "    auth: oauth",
+  "    discovery:",
+  "      type: openai-models-list"
+)
+if (-not (Test-Path -LiteralPath $ModelsYml)) {
+  if (-not (Test-Path -LiteralPath $AgentDir)) { New-Item -ItemType Directory -Force -Path $AgentDir | Out-Null }
+  Set-Content -LiteralPath $ModelsYml -Value $modelsBlock -Encoding ASCII
+} else {
+  $modelLines = Get-Content -LiteralPath $ModelsYml
+  $hasProvider = $false
+  foreach ($ml in $modelLines) { if ($ml -match '^\s{2}command-code:\s*$') { $hasProvider = $true; break } }
+  if (-not $hasProvider) {
+    $inserted = $false
+    $newModelLines = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($ml in $modelLines) {
+      [void]$newModelLines.Add($ml)
+      if (-not $inserted -and $ml -match '^providers:\s*$') {
+        foreach ($b in @($modelsBlock | Select-Object -Skip 1)) { [void]$newModelLines.Add($b) }
+        $inserted = $true
+      }
+    }
+    if (-not $inserted) {
+      [void]$newModelLines.Add("providers:")
+      foreach ($b in @($modelsBlock | Select-Object -Skip 1)) { [void]$newModelLines.Add($b) }
+    }
+    Copy-Item -LiteralPath $ModelsYml -Destination "$ModelsYml.bak-commandcode" -Force
+    Set-Content -LiteralPath $ModelsYml -Value $newModelLines -Encoding ASCII
+  }
+}
+
 # Migrate old loose extension entries/files so they are not registered twice.
-$AgentDir = if ($env:PI_CODING_AGENT_DIR) { $env:PI_CODING_AGENT_DIR } else { Join-Path $HOME ".omp\agent" }
 $Config = Join-Path $AgentDir "config.yml"
 if (Test-Path -LiteralPath $Config) {
   $lines = Get-Content -LiteralPath $Config

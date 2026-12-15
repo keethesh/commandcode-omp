@@ -113,5 +113,26 @@ if [ -f "$HOME/.omp/extensions/commandcode-usage.ts" ]; then
   mv "$HOME/.omp/extensions/commandcode-usage.ts" "$HOME/.omp/extensions/commandcode-usage.ts.bak-commandcode"
 fi
 
+# models.yml is what makes omp discover the provider's models (the extension only
+# supplies login/baseUrl at runtime). Add the provider block when missing.
+MODELS_YML="$AGENT_DIR/models.yml"
+MODELS_BLOCK="  command-code:
+    baseUrl: http://127.0.0.1:${PORT}/v1
+    api: openai-completions
+    auth: oauth
+    discovery:
+      type: openai-models-list"
+if [ ! -f "$MODELS_YML" ]; then
+  mkdir -p "$(dirname "$MODELS_YML")"
+  printf 'providers:\n%s\n' "$MODELS_BLOCK" > "$MODELS_YML"
+elif ! grep -qE '^[[:space:]]{2}command-code:[[:space:]]*$' "$MODELS_YML"; then
+  if grep -qE '^providers:[[:space:]]*$' "$MODELS_YML"; then
+    BLOCK="$MODELS_BLOCK" awk '{ print; if ($0 ~ /^providers:[[:space:]]*$/ && !done) { print ENVIRON["BLOCK"]; done=1 } }' "$MODELS_YML" > "$MODELS_YML.tmp"
+    mv "$MODELS_YML.tmp" "$MODELS_YML"
+  else
+    printf '\nproviders:\n%s\n' "$MODELS_BLOCK" >> "$MODELS_YML"
+  fi
+fi
+
 echo "==> 3/3 done"
 echo "Restart omp, then: /login command-code (one key per account) and omp models refresh"

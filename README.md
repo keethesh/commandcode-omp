@@ -24,9 +24,10 @@ Both scripts:
 1. install `bun` and `omp` if missing (Windows script does this; macOS/Linux expects them on PATH);
 2. clone `keethesh/commandcode-proxy` to `~/commandcode-proxy` (Windows: `%USERPROFILE%\commandcode-proxy`) and start the proxy on port 3050;
 3. install this repo as an omp plugin;
-4. migrate old loose extension files/config entries so nothing loads twice.
+4. add the `command-code` provider block to `models.yml` (required for the model list to appear in omp);
+5. migrate old loose extension files/config entries so nothing loads twice.
 
-On macOS the proxy is a launchd service. On Windows it starts hidden at logon via a Startup folder shortcut (`start-proxy-hidden.vbs`).
+On macOS the proxy is a launchd service. On Windows it is a real `CommandCodeProxy` Windows service via WinSW — starts before login, restarts on failure, and runs as LocalSystem with `CC_KEY_POOL_DB` pointed at your user `agent.db`. The Windows command needs an elevated PowerShell (the script requests UAC elevation automatically).
 
 From a local clone, run `./install.sh` (macOS/Linux) or `.\install.ps1` (Windows) to link the local checkout.
 
@@ -36,7 +37,7 @@ From a local clone, run `./install.sh` (macOS/Linux) or `.\install.ps1` (Windows
 omp plugin install github:keethesh/commandcode-omp
 ```
 
-(Assumes the proxy is already running on port 3050.)
+(Assumes the proxy is already running on port 3050 and `models.yml` already has the `command-code` provider block; `install.sh`/`install.ps1` add it automatically.)
 
 ## After install
 
