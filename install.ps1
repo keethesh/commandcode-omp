@@ -59,7 +59,7 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
   if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
     Write-Host "    installing Git for Windows from GitHub release"
     $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/git-for-windows/git/releases/latest" -Headers @{ "User-Agent" = "commandcode-omp-installer" } -UseBasicParsing
-    $asset = $rel.assets | Where-Object { $_.name -match '^Git-64-bit-[0-9.]+\.exe$' } | Select-Object -First 1
+    $asset = $rel.assets | Where-Object { $_.name -match '^Git-[0-9.]+-64-bit\.exe$' } | Select-Object -First 1
     if (-not $asset) { throw "git is required (https://git-scm.com/download/win)" }
     $gitInstaller = Join-Path $env:TEMP $asset.name
     Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $gitInstaller -UseBasicParsing
